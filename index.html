@@ -1,0 +1,425 @@
+
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Orion Party - Watch with Friends</title>
+    
+    <!-- Tailwind CSS para estilização moderna e responsiva -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- React & ReactDOM (Umd) -->
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+    
+    <!-- Compilador Babel para rodar JSX diretamente no navegador de forma limpa -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <!-- Lucide Icons para os ícones modernos -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+
+    <style>
+        /* Estilos personalizados para o visual cósmico do Orion Party */
+        body {
+            background-color: #020617; /* Slate 950 */
+            color: #f8fafc; /* Slate 50 */
+            font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+            overflow-x: hidden;
+        }
+        /* Custom Scrollbar */
+        ::-webkit-scrollbar {
+            width: 6px;
+        }
+        ::-webkit-scrollbar-track {
+            background: #020617;
+        }
+        ::-webkit-scrollbar-thumb {
+            background: #1e1b4b;
+            border-radius: 4px;
+        }
+        ::-webkit-scrollbar-thumb:hover {
+            background: #312e81;
+        }
+    </style>
+</head>
+<body>
+
+    <!-- Ponto de montagem do React -->
+    <div id="root"></div>
+
+    <!-- Scripts do SDK do Firebase v11 (Uso de CDN para HTML estático do Github Pages) -->
+    <script type="module" babel>
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { 
+            getAuth, 
+            signInAnonymously, 
+            signInWithPopup, 
+            GoogleAuthProvider, 
+            onAuthStateChanged,
+            signInWithCustomToken
+        } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { 
+            getFirestore, 
+            doc, 
+            setDoc, 
+            getDoc, 
+            collection, 
+            onSnapshot, 
+            updateDoc, 
+            addDoc, 
+            serverTimestamp 
+        } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Configuração injetada pelo ambiente ou fallback de produção
+        const fallbackConfig = {
+            apiKey: "", // O ambiente injetará automaticamente ou você pode colar sua chave do console Firebase aqui
+            authDomain: "orion-party.firebaseapp.com",
+            projectId: "orion-party",
+            storageBucket: "orion-party.appspot.com",
+            messagingSenderId: "123456789",
+            appId: "1:123456:web:123456"
+        };
+
+        const configSource = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : fallbackConfig;
+        const app = initializeApp(configSource);
+        const auth = getAuth(app);
+        const db = getFirestore(app);
+        const appIdentifier = typeof __app_id !== 'undefined' ? __app_id : 'orion-party-sync';
+
+        // COMPONENTE PRINCIPAL EM REACT
+        function OrionPartyApp() {
+            // Estados de Autenticação
+            const [user, setUser] = React.useState(null);
+            const [authLoading, setAuthLoading] = React.useState(true);
+            const [anonymousName, setAnonymousName] = React.useState('');
+
+            // Estados da Sala
+            const [roomId, setRoomId] = React.useState('');
+            const [currentRoom, setCurrentRoom] = React.useState(null);
+            const [messages, setMessages] = React.useState([]);
+            const [inputMessage, setInputMessage] = React.useState('');
+            const [newVideoUrl, setNewVideoUrl] = React.useState('');
+            const [newVideoType, setNewVideoType] = React.useState('iframe');
+
+            // Estados de Interface
+            const [copied, setCopied] = React.useState(false);
+            const [syncStatus, setSyncStatus] = React.useState('Sincronizado');
+            const [showConfig, setShowConfig] = React.useState(true);
+            const [isFullscreen, setIsFullscreen] = React.useState(false);
+            const [hudVisible, setHudVisible] = React.useState(true);
+
+            const videoRef = React.useRef(null);
+            const playerContainerRef = React.useRef(null);
+            const isUpdatingFromFirebase = React.useRef(false);
+
+            // 1. Inicialização de Autenticação (Garante conformidade com as regras de Auth)
+            React.useEffect(() => {
+                const initAuth = async () => {
+                    try {
+                        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                            await signInWithCustomToken(auth, __initial_auth_token);
+                        } else {
+                            await signInAnonymously(auth);
+                        }
+                    } catch (err) {
+                        console.error("Erro ao autenticar automaticamente:", err);
+                    } finally {
+                        setAuthLoading(false);
+                    }
+                };
+                initAuth();
+
+                const unsubscribe = onAuthStateChanged(auth, (usr) => {
+                    setUser(usr);
+                });
+                return () => unsubscribe();
+            }, []);
+
+            // Login Provedor Google
+            const handleGoogleLogin = async () => {
+                const provider = new GoogleAuthProvider();
+                try {
+                    setAuthLoading(true);
+                    await signInWithPopup(auth, provider);
+                } catch (error) {
+                    console.error("Falha ao entrar com conta Google:", error);
+                } finally {
+                    setAuthLoading(false);
+                }
+            };
+
+            // Aplicar Nickname rápido
+            const handleSetNickname = (e) => {
+                e.preventDefault();
+                if (!anonymousName.trim()) return;
+                setUser(prev => ({
+                    ...prev,
+                    displayName: anonymousName.trim()
+                }));
+            };
+
+            // Detectar parâmetro de sala na URL de forma reativa
+            React.useEffect(() => {
+                const params = new URLSearchParams(window.location.search);
+                const roomFromUrl = params.get('room');
+                if (roomFromUrl) {
+                    setRoomId(roomFromUrl);
+                }
+            }, []);
+
+            // Escutar Fullscreen do Navegador para ajustar a UI
+            React.useEffect(() => {
+                const handleFullscreenChange = () => {
+                    setIsFullscreen(!!document.fullscreenElement);
+                };
+                document.addEventListener('fullscreenchange', handleFullscreenChange);
+                return () => document.removeEventListener('fullscreenchange', handleFullscreenChange);
+            }, []);
+
+            // 2. Conexão em tempo real (Escuta da Sala e do Chat do Firestore)
+            React.useEffect(() => {
+                if (!user || !roomId) return;
+
+                const roomDocRef = doc(db, 'artifacts', appIdentifier, 'public', 'data', 'rooms', roomId);
+                
+                const unsubscribeRoom = onSnapshot(roomDocRef, (docSnap) => {
+                    if (docSnap.exists()) {
+                        const roomData = docSnap.data();
+                        setCurrentRoom(roomData);
+
+                        if (videoRef.current && roomData.videoType === 'direct') {
+                            const localTime = videoRef.current.currentTime;
+                            const remoteTime = roomData.currentTime || 0;
+                            const timeDifference = Math.abs(localTime - remoteTime);
+
+                            isUpdatingFromFirebase.current = true;
+
+                            if (timeDifference > 2.5) {
+                                videoRef.current.currentTime = remoteTime;
+                            }
+
+                            if (roomData.isPlaying && videoRef.current.paused) {
+                                videoRef.current.play().catch(() => {
+                                    setSyncStatus('Toque no player para iniciar áudio');
+                                });
+                            } else if (!roomData.isPlaying && !videoRef.current.paused) {
+                                videoRef.current.pause();
+                            }
+
+                            setTimeout(() => {
+                                isUpdatingFromFirebase.current = false;
+                            }, 250);
+                        }
+                    } else {
+                        createRoom(roomId);
+                    }
+                }, (error) => {
+                    console.error("Erro na sincronização da sala:", error);
+                });
+
+                // Chat em Tempo Real
+                const messagesCollectionRef = collection(db, 'artifacts', appIdentifier, 'public', 'data', 'rooms', roomId, 'messages');
+                const unsubscribeMessages = onSnapshot(messagesCollectionRef, (querySnapshot) => {
+                    const msgs = [];
+                    querySnapshot.forEach((doc) => {
+                        msgs.push({ id: doc.id, ...doc.data() });
+                    });
+                    msgs.sort((a, b) => (a.timestamp?.seconds || 0) - (b.timestamp?.seconds || 0));
+                    setMessages(msgs.slice(-50));
+                });
+
+                return () => {
+                    unsubscribeRoom();
+                    unsubscribeMessages();
+                };
+            }, [user, roomId]);
+
+            // Criação de Sala Orion
+            const createRoom = async (idToCreate) => {
+                const targetId = idToCreate || Math.random().toString(36).substring(2, 8).toUpperCase();
+                const roomDocRef = doc(db, 'artifacts', appIdentifier, 'public', 'data', 'rooms', targetId);
+
+                const initialData = {
+                    id: targetId,
+                    videoUrl: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4',
+                    videoType: 'direct',
+                    isPlaying: false,
+                    currentTime: 0,
+                    lastUpdated: serverTimestamp(),
+                    creatorId: user?.uid || 'anonymous',
+                    creatorName: user?.displayName || 'Capitão Orion',
+                };
+
+                await setDoc(roomDocRef, initialData);
+                setRoomId(targetId);
+
+                const newurl = window.location.protocol + "//" + window.location.host + window.location.pathname + '?room=' + targetId;
+                window.history.pushState({path:newurl}, '', newurl);
+            };
+
+            // Atualização do Estado do Vídeo no Firestore
+            const updateFirebaseState = async (isPlayingState, overrideTime = null) => {
+                if (!roomId || isUpdatingFromFirebase.current) return;
+
+                const roomDocRef = doc(db, 'artifacts', appIdentifier, 'public', 'data', 'rooms', roomId);
+                let timeToSync = 0;
+
+                if (videoRef.current && currentRoom?.videoType === 'direct') {
+                    timeToSync = overrideTime !== null ? overrideTime : videoRef.current.currentTime;
+                }
+
+                try {
+                    await updateDoc(roomDocRef, {
+                        isPlaying: isPlayingState,
+                        currentTime: timeToSync,
+                        lastUpdated: serverTimestamp()
+                    });
+                } catch (e) {
+                    console.error("Erro ao sincronizar player no banco:", e);
+                }
+            };
+
+            // Configurar nova fonte de Stream/Vídeo
+            const handleUpdateVideo = async (e) => {
+                e.preventDefault();
+                if (!newVideoUrl.trim()) return;
+
+                const roomDocRef = doc(db, 'artifacts', appIdentifier, 'public', 'data', 'rooms', roomId);
+                try {
+                    await updateDoc(roomDocRef, {
+                        videoUrl: newVideoUrl.trim(),
+                        videoType: newVideoType,
+                        isPlaying: false,
+                        currentTime: 0,
+                        lastUpdated: serverTimestamp()
+                    });
+                    setNewVideoUrl('');
+                    setShowConfig(false);
+                    setSyncStatus('Sinal atualizado!');
+                } catch (e) {
+                    console.error("Erro ao transmitir link:", e);
+                }
+            };
+
+            // Mensagens do Live Chat
+            const handleSendMessage = async (e) => {
+                e.preventDefault();
+                if (!inputMessage.trim() || !roomId) return;
+
+                const messagesCollectionRef = collection(db, 'artifacts', appIdentifier, 'public', 'data', 'rooms', roomId, 'messages');
+                
+                const messageData = {
+                    text: inputMessage.trim(),
+                    senderName: user?.displayName || `Tripulante #${user?.uid?.substring(0, 4) || 'Orion'}`,
+                    senderPhoto: user?.photoURL || null,
+                    senderId: user?.uid || 'anonymous',
+                    timestamp: serverTimestamp()
+                };
+
+                setInputMessage('');
+                await addDoc(messagesCollectionRef, messageData);
+            };
+
+            // Sincronização automática para player HTML5
+            const handleLocalPlay = () => handleLocalPlayState(true);
+            const handleLocalPause = () => handleLocalPlayState(false);
+            const handleLocalPlayState = (isPlaying) => {
+                if (isUpdatingFromFirebase.current) return;
+                updateFirebaseState(isPlaying);
+                setSyncStatus(isPlaying ? 'Reproduzindo' : 'Pausado');
+            };
+
+            const handleLocalSeek = () => {
+                if (isUpdatingFromFirebase.current) return;
+                if (videoRef.current) {
+                    updateFirebaseState(!videoRef.current.paused, videoRef.current.currentTime);
+                }
+            };
+
+            // Gerenciamento de tela cheia
+            const toggleFullscreen = () => {
+                if (!playerContainerRef.current) return;
+
+                if (!document.fullscreenElement) {
+                    playerContainerRef.current.requestFullscreen().catch(err => {
+                        console.error("Erro ao ativar tela cheia:", err);
+                    });
+                    setIsFullscreen(true);
+                } else {
+                    document.exitFullscreen();
+                    setIsFullscreen(false);
+                }
+            };
+
+            // Copiar Link Inteligente
+            const copyInviteLink = () => {
+                const inviteUrl = `${window.location.protocol}//${window.location.host}${window.location.pathname}?room=${roomId}`;
+                const dummy = document.createElement("input");
+                document.body.appendChild(dummy);
+                dummy.value = inviteUrl;
+                dummy.select();
+                document.execCommand("copy");
+                document.body.removeChild(dummy);
+
+                setCopied(true);
+                setTimeout(() => setCopied(false), 3000);
+            };
+
+            if (authLoading) {
+                return (
+                    <div className="min-h-screen flex flex-col items-center justify-center bg-slate-950">
+                        <div className="w-12 h-12 border-4 border-indigo-600 border-t-transparent rounded-full animate-spin mb-4"></div>
+                        <p className="text-slate-400 font-medium">Iniciando sistemas da Orion Party...</p>
+                    </div>
+                );
+            }
+
+            return (
+                <div className="min-h-screen flex flex-col">
+                    {/* BARRA DE TOPO */}
+                    <header className="border-b border-slate-900 bg-slate-950/80 backdrop-blur-md sticky top-0 z-50 px-6 py-4 flex items-center justify-between">
+                        <div className="flex items-center gap-3">
+                            <div className="bg-gradient-to-tr from-indigo-600 via-purple-600 to-pink-500 p-2.5 rounded-2xl shadow-lg shadow-indigo-500/20">
+                                <i data-lucide="tv" className="w-6 h-6 text-white"></i>
+                            </div>
+                            <div>
+                                <div className="flex items-center gap-2">
+                                    <h1 className="text-xl font-black bg-gradient-to-r from-indigo-400 via-purple-400 to-pink-400 bg-clip-text text-transparent tracking-tight">
+                                        ORION PARTY
+                                    </h1>
+                                    <span className="bg-indigo-950 text-indigo-400 text-[10px] font-bold px-2 py-0.5 rounded border border-indigo-500/20">Sincronia Remota</span>
+                                </div>
+                                <p className="text-xs text-slate-500 hidden sm:block">GitHub Pages ready & Sincronização instantânea</p>
+                            </div>
+                        </div>
+
+                        <div className="flex items-center gap-3">
+                            {user ? (
+                                <div className="flex items-center gap-3">
+                                    <div className="hidden md:flex flex-col items-end text-right">
+                                        <span className="text-sm font-semibold text-slate-200">
+                                            {user.displayName || `Viajante #${user.uid.substring(0, 4)}`}
+                                        </span>
+                                        <span className="text-[10px] text-indigo-400 flex items-center gap-1">
+                                            <i data-lucide="sparkles" className="w-3 h-3 text-indigo-400"></i>
+                                            {user.isAnonymous ? "Sessão Aberta" : "Conta Google Conectada"}
+                                        </span>
+                                    </div>
+                                    {user.photoURL ? (
+                                        <img src={user.photoURL} alt="User" className="w-9 h-9 rounded-full border border-indigo-500/30 ring-2 ring-indigo-600/20" />
+                                    ) : (
+                                        <div className="w-9 h-9 rounded-full bg-gradient-to-tr from-indigo-600 to-purple-600 flex items-center justify-center font-bold text-white text-sm">
+                                            {(user.displayName || 'O').charAt(0).toUpperCase()}
+                                        </div>
+                                    )}
+                                    {user.isAnonymous && (
+                                        <button onClick={handleGoogleLogin} className="bg-slate-900 hover:bg-slate-800 text-xs px-2.5 py-1.5 rounded-xl border border-slate-850 text-slate-300 transition flex items-center gap-1.5">
+                                            <i data-lucide="user" className="w-3.5 h-3.5 text-indigo-400"></i>
+                                            Vincular Google
+                                        </button>
+                                    )}
+                                </div>
+                            ) : (
+                                <button onClick={handleGoogleLogin} className="bg-indigo-600 hover:bg-indigo-700 text-sm px-4 py-2 rounded-xl font-bold text-white transition">
+                                    Entrar co
